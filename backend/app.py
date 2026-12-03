@@ -22,6 +22,16 @@ def create_app(config: Config | None = None) -> Flask:
     cfg = config or get_config()
     setup_logging(cfg.DEBUG)
     app = Flask(__name__, static_folder=None)
+    CORS(
+    app,
+    resources={
+        r"/api/*": {
+            "origins": [
+                "https://finsight-one-jade.vercel.app"
+            ]
+        }
+    }
+)
     app.extensions["finsight_cfg"] = cfg
     app.extensions["finsight_repo"] = Repository(cfg.DATABASE_PATH)
     CORS(app, resources={r"/api/*": {"origins": cfg.CORS_ORIGINS}})
