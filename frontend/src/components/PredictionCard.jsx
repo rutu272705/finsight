@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { ArrowDownRight, ArrowRight, ArrowUpRight, FlaskConical } from "lucide-react";
-import { TREND, dateTime } from "../format.js";
+import { TREND } from "../format.js";
 import { Disclaimer, Unavailable } from "./ui.jsx";
 
 const showPct = (p) => (p < 0.01 ? "<1%" : p > 0.99 ? ">99%" : `${(p * 100).toFixed(0)}%`);
@@ -15,18 +15,9 @@ export default function PredictionCard({ prediction, symbol }) {
   if (prediction?.unavailable) return <Unavailable what="Trend forecast" reason={prediction.reason} />;
   const Icon = ICON[prediction.label];
   const tone = TREND[prediction.label];
-  const m = prediction.test_metrics;
-  const edge = m.accuracy - prediction.baseline.accuracy;
   const thresholdPct = ((prediction.threshold ?? 0.01) * 100).toFixed(1).replace(/\.0$/, "");
   const horizon = prediction.horizon_days;
   const outcome = OUTCOMES[prediction.label] || prediction.label;
-  const accuracy = (m.accuracy * 100).toFixed(0);
-  const baselineAccuracy = (prediction.baseline.accuracy * 100).toFixed(0);
-  const comparison = edge < -0.03
-    ? "On this past test, the model did worse than the simple guess."
-    : edge < 0.03
-      ? "On this past test, the model was about as accurate as the simple guess."
-      : "On this past test, the model did better than the simple guess.";
 
   return (
     <div>
@@ -54,10 +45,13 @@ export default function PredictionCard({ prediction, symbol }) {
           Why did the model make this estimate?
         </summary>
         <div className="mt-3 space-y-2">
+          <p className="border-l-2 border-stone-800 bg-stone-50 px-3 py-2 text-sm leading-relaxed text-stone-800">
+            {prediction.explanation_summary || "A plain-language explanation for this estimate is not available."}
+          </p>
           {prediction.explanation?.length ? (
             <>
               <p className="text-xs leading-relaxed text-stone-700">
-                These are the inputs that most changed the model's estimate for <strong>{outcome}</strong>, compared with using typical values from its training data:
+                Key model signals behind this explanation:
               </p>
               <ul className="space-y-2">
                 {prediction.explanation.map((item) => (
@@ -100,31 +94,6 @@ export default function PredictionCard({ prediction, symbol }) {
           </li>
         ))}
       </ul>
-
-      <div className="mt-4 border-t border-stone-200 pt-3">
-        <h4 className="text-xs font-bold text-stone-900">How did it do on past data?</h4>
-        <p className="mt-1 text-xs leading-relaxed text-stone-700">
-          It matched the outcome on <strong>{accuracy}%</strong> of past test dates. A simple guess based on the most common past result got <strong>{baselineAccuracy}%</strong>.
-        </p>
-        <p className={`mt-2 border p-2.5 text-xs leading-relaxed ${edge < 0.03 ? "border-amber-200 bg-amber-50 text-amber-950" : "border-stone-200 bg-stone-50 text-stone-700"}`}>
-          {comparison} Past results do not tell us what will happen next.
-        </p>
-      </div>
-
-      <details className="mt-3 border-t border-stone-200 pt-3 text-xs">
-        <summary className="cursor-pointer font-semibold text-stone-800 hover:underline">More about this forecast</summary>
-        <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 leading-relaxed">
-          <dt className="text-stone-500">Method used</dt>
-          <dd className="text-right font-semibold text-stone-800">{prediction.model_name}</dd>
-          <dt className="text-stone-500">Price data through</dt>
-          <dd className="text-right text-stone-800">{prediction.as_of_date}</dd>
-          <dt className="text-stone-500">Estimate created</dt>
-          <dd className="text-right text-stone-800">{dateTime(prediction.predicted_at)}</dd>
-          <dt className="text-stone-500">Number of past test dates</dt>
-          <dd className="text-right text-stone-800">{m.n ?? "Not available"}</dd>
-        </dl>
-        <p className="mt-2 text-stone-600">{prediction.definition}</p>
-      </details>
 
       <div className="mt-3"><Disclaimer>{prediction.disclaimer}</Disclaimer></div>
 

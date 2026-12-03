@@ -55,6 +55,32 @@ def _explain_prediction(pipe, row: pd.DataFrame, label: str, probability: float)
     return sorted(ranked, key=lambda item: item["impact_pp"], reverse=True)[:3]
 
 
+def _explanation_summary(label: str, horizon_days: int, explanation: list[dict]) -> str:
+    outcome = {
+        "Upward": "a possible price rise",
+        "Stable": "little price change",
+        "Downward": "a possible price fall",
+    }.get(label, "this price outlook")
+    opening = f"FinSight's model leans toward {outcome} over the next {horizon_days} trading days."
+    if not explanation:
+        return f"{opening} No single input noticeably shifted the estimate, so the model's outlook is based on several small signals together."
+
+    strongest = explanation[0]
+    effect = "raised" if strongest["direction"] == "increased" else "lowered"
+    sentence = (
+        f"When checked on its own, {strongest['label'].lower()} had the biggest effect: it {effect} "
+        f"the model's estimate for this outcome by about {strongest['impact_pp']} percentage points."
+    )
+    if len(explanation) > 1:
+        other = explanation[1]
+        other_effect = "raised" if other["direction"] == "increased" else "lowered"
+        sentence += (
+            f" Checked on its own, {other['label'].lower()} {other_effect} it by about "
+            f"{other['impact_pp']} percentage points."
+        )
+    return f"{opening} {sentence} This describes the model's reading of recent patterns, not a guarantee or a news-based conclusion."
+
+
 def _is_fresh(meta: dict, cfg: Config) -> bool:
     age = datetime.now(timezone.utc) - datetime.fromisoformat(meta["trained_at"])
     return (age < timedelta(days=cfg.MODEL_MAX_AGE_DAYS)
@@ -97,9 +123,10 @@ def predict_latest(symbol: str, train_prices: pd.DataFrame, sentiment_daily, cfg
         explanation = _explain_prediction(pipe, row, label, float(probs[label]))
     except Exception as exc:
         raise ModelError(f"The forecast explanation could not be produced ({type(exc).__name__}).") from exc
+    explanation_summary = _explanation_summary(label, meta["horizon_days"], explanation)
     return {
         "symbol": symbol, "label": label, "confidence": probs[label], "probabilities": probs,
-        "explanation": explanation,
+        "explanation": explanation, "explanation_summary": explanation_summary,
         "predicted_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "as_of_date": usable.index[-1].strftime("%Y-%m-%d"),
         "horizon_days": meta["horizon_days"], "threshold": meta["threshold"],

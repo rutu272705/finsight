@@ -7,7 +7,7 @@ from backend.ml import train as trainer
 from backend.ml.evaluate import evaluate
 from backend.ml.features import FEATURE_NAMES
 from backend.ml.labels import CLASSES
-from backend.ml.predict import _explain_prediction, predict_latest
+from backend.ml.predict import _explain_prediction, _explanation_summary, predict_latest
 from backend.utils.errors import InsufficientDataError
 from tests.conftest import make_prices
 
@@ -58,6 +58,7 @@ def test_predict_returns_complete_labelled_forecast(cfg, tmp_path):
         for item in p["explanation"]
     )
     assert len(p["explanation"]) <= 3
+    assert p["explanation_summary"].startswith("FinSight's model leans toward")
     # second call reuses the saved model (same trained_at)
     assert predict_latest("TEST", make_prices(600, seed=5), [], cfg)["trained_at"] == p["trained_at"]
 
@@ -80,6 +81,16 @@ def test_explanation_reports_actual_single_feature_effect():
         "direction": "increased",
         "impact_pp": 10.0,
     }]
+    summary = _explanation_summary("Upward", 5, explanation)
+    assert summary.startswith("FinSight's model leans toward a possible price rise over the next 5 trading days.")
+    assert "raised the model's estimate for this outcome by about 10.0 percentage points" in summary
+    assert "not a guarantee or a news-based conclusion" in summary
+
+
+def test_explanation_summary_is_clear_when_no_signal_stands_out():
+    summary = _explanation_summary("Stable", 5, [])
+    assert "leans toward little price change over the next 5 trading days" in summary
+    assert "No single input noticeably shifted the estimate" in summary
 
 
 def test_prediction_changes_model_when_threshold_config_changes(cfg, tmp_path):

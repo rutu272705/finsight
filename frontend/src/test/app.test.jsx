@@ -361,18 +361,20 @@ describe("Components", () => {
     expect(screen.getByText(/not probabilities calibrated against observed outcomes/i)).toBeInTheDocument();
   });
 
-  it("explains forecast outcomes and warns when the model is no better than baseline", () => {
+  it("explains forecast outcomes without showing extra model metrics", () => {
     render(<MemoryRouter><PredictionCard prediction={dashboard().prediction} symbol="AAPL" /></MemoryRouter>);
     expect(screen.getAllByText("Price may rise")).toHaveLength(2);
     expect(screen.getByText(/not guaranteed chances/i)).toBeInTheDocument();
-    expect(screen.getByText((_, element) => element?.tagName === "P" && element.textContent.replace(/\s+/g, " ").includes("matched the outcome on 40% of past test dates"))).toBeInTheDocument();
-    expect(screen.getByText(/about as accurate as the simple guess/i)).toBeInTheDocument();
     expect(screen.getByText(/rise.*more than 1%.*fall.*more than 1%/i)).toBeInTheDocument();
+    expect(screen.queryByText("How did it do on past data?")).not.toBeInTheDocument();
+    expect(screen.queryByText("More about this forecast")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /see detailed model results/i })).toBeInTheDocument();
   });
 
   it("shows why this forecast was made using feature-level effects", async () => {
     const data = {
       ...dashboard().prediction,
+      explanation_summary: "FinSight's model leans toward a possible price rise over the next 5 trading days. Recent price movement raised its estimate by about 2.4 percentage points.",
       explanation: [{
         feature: "ret_5",
         label: "Price movement over the past 5 days",
@@ -382,22 +384,10 @@ describe("Components", () => {
     };
     render(<MemoryRouter><PredictionCard prediction={data} symbol="AAPL" /></MemoryRouter>);
     await userEvent.click(screen.getByText("Why did the model make this estimate?"));
-    expect(screen.getByText((_, element) => element?.tagName === "P" && element.textContent.includes("These are the inputs that most changed the model's estimate for Price may rise"))).toBeInTheDocument();
+    expect(screen.getByText(/FinSight's model leans toward a possible price rise/i)).toBeInTheDocument();
+    expect(screen.getByText("Key model signals behind this explanation:")).toBeInTheDocument();
     expect(screen.getByText((_, element) => element?.tagName === "LI" && element.textContent.includes("Price movement over the past 5 days increased the model's estimate by about 2.4 percentage points"))).toBeInTheDocument();
     expect(screen.getByText(/not proof of what caused a price move/i)).toBeInTheDocument();
-  });
-
-  it("makes clear when the model performed worse than the simple baseline", () => {
-    const prediction = dashboard().prediction;
-    const data = {
-      ...prediction,
-      test_metrics: { ...prediction.test_metrics, accuracy: 0.35 },
-      baseline: { ...prediction.baseline, accuracy: 0.48 },
-    };
-    render(<MemoryRouter><PredictionCard prediction={data} symbol="AAPL" /></MemoryRouter>);
-    expect(screen.getByText((_, element) => element?.tagName === "P" && element.textContent.replace(/\s+/g, " ").includes("matched the outcome on 35% of past test dates"))).toBeInTheDocument();
-    expect(screen.getByText((_, element) => element?.tagName === "P" && element.textContent.replace(/\s+/g, " ").includes("simple guess based on the most common past result got 48%"))).toBeInTheDocument();
-    expect(screen.getByText(/model did worse than the simple guess/i)).toBeInTheDocument();
   });
 
   it("prediction card shows a reason when unavailable", () => {
