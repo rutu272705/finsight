@@ -21,51 +21,97 @@ FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 def create_app(config: Config | None = None) -> Flask:
     cfg = config or get_config()
     setup_logging(cfg.DEBUG)
+
     app = Flask(__name__, static_folder=None)
-    CORS(
-    app,
-    resources={
-        r"/api/*": {
-            "origins": [
-                "https://finsight-one-jade.vercel.app"
-            ]
-        }
-    }
-)
+
+    # Application configuration
     app.extensions["finsight_cfg"] = cfg
     app.extensions["finsight_repo"] = Repository(cfg.DATABASE_PATH)
-    CORS(app, resources={r"/api/*": {"origins": cfg.CORS_ORIGINS}})
 
+    # CORS configuration for production and local development
+    CORS(
+        app,
+        resources={
+            r"/api/*": {
+                "origins": [
+                    "https://finsight-one-jade.vercel.app",
+                    "http://localhost:5173",
+                    "http://127.0.0.1:5173"
+                ]
+            }
+        }
+    )
+
+    # Register API blueprints
     for bp in (market.bp, news.bp, prediction.bp, user.bp):
         app.register_blueprint(bp, url_prefix="/api")
 
+    # Health check
     @app.get("/api/health")
     def health():
-        return jsonify({"status": "ok", "demo_mode": cfg.DEMO_MODE, "sentiment_backend": cfg.SENTIMENT_BACKEND,
-                        "news_providers": cfg.NEWS_PROVIDERS, "newsapi_configured": bool(cfg.NEWSAPI_KEY)})
+        return jsonify({
+            "status": "ok",
+            "demo_mode": cfg.DEMO_MODE,
+            "sentiment_backend": cfg.SENTIMENT_BACKEND,
+            "news_providers": cfg.NEWS_PROVIDERS,
+            "newsapi_configured": bool(cfg.NEWSAPI_KEY)
+        })
 
+    # Application error handler
     @app.errorhandler(AppError)
     def handle_app_error(exc: AppError):
-        return jsonify({"error": {"code": exc.code, "message": exc.message, "details": exc.details}}), exc.status_code
+        return jsonify({
+            "error": {
+                "code": exc.code,
+                "message": exc.message,
+                "details": exc.details
+            }
+        }), exc.status_code
 
+    # HTTP error handler
     @app.errorhandler(HTTPException)
     def handle_http(exc: HTTPException):
-        return jsonify({"error": {"code": exc.name.lower().replace(" ", "_"), "message": exc.description, "details": {}}}), exc.code
+        return jsonify({
+            "error": {
+                "code": exc.name.lower().replace(" ", "_"),
+                "message": exc.description,
+                "details": {}
+            }
+        }), exc.code
 
+    # Unexpected error handler
     @app.errorhandler(Exception)
     def handle_unexpected(exc: Exception):
         log.exception("Unhandled error")
-        return jsonify({"error": {"code": "internal_error", "message": "Something went wrong on the server. Check the server log for details.", "details": {}}}), 500
+        return jsonify({
+            "error": {
+                "code": "internal_error",
+                "message": "Something went wrong on the server. Check the server log for details.",
+                "details": {}
+            }
+        }), 500
 
-    if FRONTEND_DIST.exists():  # `npm run build` output is served by Flask for one-process deployments
+    # Serve frontend if built locally
+    if FRONTEND_DIST.exists():
+
         @app.get("/", defaults={"path": ""})
         @app.get("/<path:path>")
         def spa(path: str):
+
             if path.startswith("api/"):
-                return jsonify({"error": {"code": "not_found", "message": "Unknown API route.", "details": {}}}), 404
+                return jsonify({
+                    "error": {
+                        "code": "not_found",
+                        "message": "Unknown API route.",
+                        "details": {}
+                    }
+                }), 404
+
             target = FRONTEND_DIST / path
+
             if path and target.is_file():
                 return send_from_directory(FRONTEND_DIST, path)
+
             return send_from_directory(FRONTEND_DIST, "index.html")
 
     return app
