@@ -32,9 +32,17 @@ def candidate_models() -> dict[str, Pipeline]:
     return {
         "Logistic Regression": Pipeline([("imp", SimpleImputer(strategy="median")), ("sc", StandardScaler()),
                                          ("clf", LogisticRegression(max_iter=1000, C=0.5, class_weight="balanced"))]),
-        "Random Forest": Pipeline([("imp", SimpleImputer(strategy="median")),
-                                   ("clf", RandomForestClassifier(n_estimators=250, max_depth=6, min_samples_leaf=10,
-                                                                  class_weight="balanced_subsample", n_jobs=-1, random_state=SEED))]),
+        "Random Forest": Pipeline([
+                                    ("imp", SimpleImputer(strategy="median")),
+                                    ("clf", RandomForestClassifier(
+                                        n_estimators=100,
+                                        max_depth=6,
+                                        min_samples_leaf=10,
+                                        class_weight="balanced_subsample",
+                                        n_jobs=1,
+                                        random_state=SEED
+                                    ))
+                                ]),
         "Gradient Boosting": Pipeline([("imp", SimpleImputer(strategy="median")),
                                        ("clf", GradientBoostingClassifier(n_estimators=120, max_depth=3, learning_rate=0.05,
                                                                           subsample=0.8, random_state=SEED))]),
