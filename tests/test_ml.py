@@ -1,14 +1,17 @@
 import numpy as np
 import pandas as pd
 import pytest
+from concurrent.futures import ThreadPoolExecutor
+import time
 from types import SimpleNamespace
 
 from backend.ml import train as trainer
 from backend.ml.evaluate import evaluate
 from backend.ml.features import FEATURE_NAMES
 from backend.ml.labels import CLASSES
+from backend.ml import predict as ml_predict
 from backend.ml.predict import _explain_prediction, _explanation_summary, predict_latest
-from backend.utils.errors import InsufficientDataError
+from backend.utils.errors import InsufficientDataError, ModelError
 from tests.conftest import make_prices
 
 
@@ -42,6 +45,51 @@ def test_insufficient_history_raises(tmp_path):
         trainer.train("SHORT", make_prices(120), [], 5, 0.01, str(tmp_path))
 
 
+def test_missing_corrupt_and_incompatible_models(tmp_path):
+    assert trainer.load("MISSING", str(tmp_path)) is None
+
+    corrupt_path = tmp_path / "CORRUPT.joblib"
+    corrupt_path.write_bytes(b"not a joblib model")
+    with pytest.raises(ModelError):
+        trainer.load("CORRUPT", str(tmp_path))
+
+    incompatible_path = tmp_path / "OLD.joblib"
+    import joblib
+    joblib.dump({"pipeline": object(), "feature_names": ["old"], "meta": {}}, incompatible_path)
+    with pytest.raises(ModelError):
+        trainer.load("OLD", str(tmp_path))
+
+
+def test_same_symbol_training_is_serialized(cfg, tmp_path, monkeypatch):
+    cfg.MODEL_DIR, cfg.DEMO_MODE = str(tmp_path), False
+    bundles = {}
+    calls = []
+
+    def fake_load(symbol, model_dir):
+        return bundles.get(symbol)
+
+    def fake_train(symbol, *args, **kwargs):
+        calls.append(symbol)
+        time.sleep(0.03)
+        bundles[symbol] = {"meta": {
+            "trained_at": pd.Timestamp.now(tz="UTC").isoformat(),
+            "horizon_days": cfg.FORECAST_HORIZON,
+            "threshold": cfg.TREND_THRESHOLD,
+            "demo": cfg.DEMO_MODE,
+        }}
+
+    monkeypatch.setattr(ml_predict.trainer, "load", fake_load)
+    monkeypatch.setattr(ml_predict.trainer, "train", fake_train)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(
+            lambda _: ml_predict.get_or_train("LOCKED", pd.DataFrame(), [], cfg),
+            range(5),
+        ))
+
+    assert calls == ["LOCKED"]
+    assert all(result is bundles["LOCKED"] for result in results)
+
+
 def test_predict_returns_complete_labelled_forecast(cfg, tmp_path):
     cfg.MODEL_DIR = str(tmp_path)
     cfg.DEMO_MODE = False
@@ -61,6 +109,14 @@ def test_predict_returns_complete_labelled_forecast(cfg, tmp_path):
     assert p["explanation_summary"].startswith("FinSight's model leans toward")
     # second call reuses the saved model (same trained_at)
     assert predict_latest("TEST", make_prices(600, seed=5), [], cfg)["trained_at"] == p["trained_at"]
+    # A fresh request after clearing process memory still loads the persisted bundle.
+    from backend.utils.cache import cache
+    cache.clear()
+    restarted_cfg = type(cfg)()
+    restarted_cfg.MODEL_DIR = str(tmp_path)
+    restarted_cfg.DEMO_MODE = False
+    loaded = predict_latest("TEST", make_prices(600, seed=5), [], restarted_cfg)
+    assert loaded["trained_at"] == p["trained_at"]
 
 
 def test_explanation_reports_actual_single_feature_effect():

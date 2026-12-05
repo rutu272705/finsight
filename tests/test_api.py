@@ -108,6 +108,84 @@ def test_dashboard_unknown_ticker_is_clear_404(live_cfg, monkeypatch):
     assert r.status_code == 404 and "No price data" in r.get_json()["error"]["message"]
 
 
+def test_dashboard_sections_degrade_independently_for_live_symbols(live_cfg, monkeypatch):
+    from backend.app import create_app
+    from backend.services import analysis_service as svc
+    from backend.services import market_data
+    from backend.utils.errors import ModelError
+    from tests.conftest import make_prices
+
+    monkeypatch.setattr(market_data, "_download", lambda *a, **k: make_prices(700))
+    monkeypatch.setattr(market_data, "get_profile", lambda symbol, cfg: {
+        "symbol": symbol, "name": symbol, "exchange": "NSE", "currency": "INR"
+    })
+
+    def news_down(*args, **kwargs):
+        raise UpstreamError("provider down")
+
+    def prediction_down(*args, **kwargs):
+        raise ModelError("model unavailable")
+
+    monkeypatch.setattr(svc, "run_news_analysis", news_down)
+    monkeypatch.setattr(svc.ml_predict, "predict_latest", prediction_down)
+    client = create_app(live_cfg).test_client()
+
+    for symbol in ("INFY.NS", "RELIANCE.NS"):
+        response = client.get(f"/api/dashboard/{symbol}?period=6mo")
+        payload = response.get_json()
+        assert response.status_code == 200
+        assert payload["data"]["quote"]["price"] > 0
+        assert payload["data"]["history"]
+        assert payload["data"]["news"]["unavailable"]
+        assert payload["data"]["prediction"]["unavailable"]
+        assert "Prediction is unavailable." in payload["warnings"]
+
+
+def test_dashboard_market_failure_is_structured_and_cors_enabled(live_cfg, monkeypatch):
+    from backend.app import create_app
+    from backend.services import market_data
+
+    def down(*args, **kwargs):
+        raise UpstreamError("market provider down")
+
+    monkeypatch.setattr(market_data, "_download", down)
+    response = create_app(live_cfg).test_client().get(
+        "/api/dashboard/INFY.NS?period=6mo",
+        headers={"Origin": "https://finsight-one-jade.vercel.app"},
+    )
+    assert response.status_code == 502
+    assert response.get_json()["error"]["code"] == "upstream_unavailable"
+    assert response.headers["Access-Control-Allow-Origin"] == "https://finsight-one-jade.vercel.app"
+
+
+def test_cors_is_present_on_unexpected_api_errors(live_cfg):
+    from backend.app import create_app
+
+    app = create_app(live_cfg)
+
+    @app.get("/api/test-error")
+    def test_error():
+        raise RuntimeError("sensitive internal detail")
+
+    response = app.test_client().get(
+        "/api/test-error",
+        headers={"Origin": "https://finsight-one-jade.vercel.app"},
+    )
+    assert response.status_code == 500
+    assert response.get_json()["error"]["code"] == "internal_error"
+    assert "sensitive internal detail" not in response.get_data(as_text=True)
+    assert response.headers["Access-Control-Allow-Origin"] == "https://finsight-one-jade.vercel.app"
+
+
+def test_configured_model_directory_is_created(tmp_path, monkeypatch):
+    from backend.config import get_config
+
+    model_dir = tmp_path / "persistent" / "models"
+    monkeypatch.setenv("MODEL_DIR", str(model_dir))
+    assert get_config().MODEL_DIR == str(model_dir)
+    assert model_dir.is_dir()
+
+
 def test_refresh_is_throttled(client):
     assert client.get("/api/dashboard/AAPL?refresh=true").status_code == 200
     r = client.get("/api/dashboard/AAPL?refresh=true")

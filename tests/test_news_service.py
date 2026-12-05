@@ -76,6 +76,25 @@ def test_google_news_rss_parsing(live_cfg, monkeypatch):
     assert items[0]["published_at"].startswith("2026-01-05T10:00:00")
 
 
+def test_yahoo_session_caps_yfinance_default_timeout(live_cfg, monkeypatch):
+    from curl_cffi import requests as curl_requests
+
+    captured = {}
+
+    def fake_request(self, method, url, **kwargs):
+        captured["session"] = self
+        captured["method"] = method
+        captured["url"] = url
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(curl_requests.Session, "request", fake_request)
+    session = ns._yahoo_session(live_cfg.HTTP_TIMEOUT_SECONDS)
+    session.request("POST", "https://example.test", timeout=30)
+
+    assert captured["timeout"] == live_cfg.HTTP_TIMEOUT_SECONDS
+
+
 def test_demo_news_is_flagged(cfg):
     res = ns.fetch_news("AAPL", "Apple Inc.", 14, cfg)
     assert res["demo"] is True and res["providers_used"] == ["demo"] and res["articles"]

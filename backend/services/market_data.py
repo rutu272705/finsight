@@ -14,6 +14,15 @@ from . import demo_data, directory
 
 log = logging.getLogger(__name__)
 VALID_PERIODS = ("1mo", "3mo", "6mo", "1y", "2y", "5y", "max")
+PERIOD_ORDER = {period: index for index, period in enumerate(VALID_PERIODS)}
+PERIOD_OFFSETS = {
+    "1mo": pd.DateOffset(months=1),
+    "3mo": pd.DateOffset(months=3),
+    "6mo": pd.DateOffset(months=6),
+    "1y": pd.DateOffset(years=1),
+    "2y": pd.DateOffset(years=2),
+    "5y": pd.DateOffset(years=5),
+}
 
 
 def validate_period(period: str) -> str:
@@ -22,13 +31,15 @@ def validate_period(period: str) -> str:
     return period
 
 
-def _download(symbol: str, period: str, attempts: int = 3) -> pd.DataFrame:
+def _download(symbol: str, period: str, attempts: int = 2, timeout: int = 10) -> pd.DataFrame:
     import yfinance as yf
 
     last: Exception | None = None
     for i in range(attempts):
         try:
-            df = yf.Ticker(symbol).history(period=period, interval="1d", auto_adjust=True)
+            df = yf.Ticker(symbol).history(
+                period=period, interval="1d", auto_adjust=True, timeout=timeout, raise_errors=True
+            )
             return df
         except Exception as exc:  # yfinance raises a wide range of exception types
             last = exc
@@ -47,7 +58,7 @@ def get_history(symbol: str, period: str, cfg: Config, refresh: bool = False) ->
         return demo_data.demo_history(symbol, period)
 
     def load() -> pd.DataFrame:
-        df = _download(symbol, period)
+        df = _download(symbol, period, timeout=cfg.HTTP_TIMEOUT_SECONDS)
         if df is None or df.empty:
             raise NotFoundError(f"No price data found for '{symbol}'. Check the ticker (Indian stocks need .NS or .BO).",
                                 details={"symbol": symbol})
@@ -58,6 +69,15 @@ def get_history(symbol: str, period: str, cfg: Config, refresh: bool = False) ->
     return cache.get_or_set(f"hist:{symbol}:{period}", load, ttl=cfg.CACHE_TTL_SECONDS, bypass=refresh)
 
 
+def slice_history(history: pd.DataFrame, period: str) -> pd.DataFrame:
+    """Return a requested display window from already-fetched, longer training history."""
+    validate_period(period)
+    if period == "max" or history.empty:
+        return history
+    cutoff = history.index[-1] - PERIOD_OFFSETS[period]
+    return history.loc[history.index >= cutoff]
+
+
 def get_profile(symbol: str, cfg: Config) -> dict:
     if cfg.DEMO_MODE:
         return demo_data.demo_profile(symbol)
@@ -65,18 +85,18 @@ def get_profile(symbol: str, cfg: Config) -> dict:
     def load() -> dict:
         local = directory.lookup(symbol)
         prof = {"symbol": symbol, "name": local[0] if local else symbol, "exchange": local[1] if local else None, "currency": None}
+        if local:
+            return prof
         try:
             import yfinance as yf
 
             t = yf.Ticker(symbol)
-            fi = t.fast_info
-            prof["currency"] = getattr(fi, "currency", None)
-            exch = getattr(fi, "exchange", None)
+            info = t.get_info() or {}
+            prof["currency"] = info.get("currency")
+            exch = info.get("exchange")
             if exch:
                 prof["exchange"] = {"NMS": "NASDAQ", "NGM": "NASDAQ", "NCM": "NASDAQ", "NYQ": "NYSE", "NSI": "NSE", "BSE": "BSE"}.get(exch, exch)
-            if not local:
-                info = t.get_info()
-                prof["name"] = info.get("longName") or info.get("shortName") or symbol
+            prof["name"] = info.get("longName") or info.get("shortName") or symbol
         except Exception as exc:  # profile enrichment is best-effort
             log.info("Profile enrichment failed for %s: %s", symbol, exc)
         return prof

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -91,6 +93,7 @@ def train(symbol: str, prices: pd.DataFrame, sentiment_daily, horizon: int, thre
     # Model selection: walk-forward CV on the training portion only (gap = horizon).
     tscv = TimeSeriesSplit(n_splits=4, gap=horizon)
     comparison: list[dict] = []
+    fitted_candidates: dict[str, Pipeline] = {}
     for name, pipe in candidate_models().items():
         cv_scores = []
         for tr_idx, va_idx in tscv.split(X_tr):
@@ -99,6 +102,7 @@ def train(symbol: str, prices: pd.DataFrame, sentiment_daily, horizon: int, thre
             pipe.fit(X_tr.iloc[tr_idx], y_tr.iloc[tr_idx])
             cv_scores.append(f1_score(y_tr.iloc[va_idx], pipe.predict(X_tr.iloc[va_idx]), labels=CLASSES, average="macro", zero_division=0))
         pipe.fit(X_tr, y_tr)
+        fitted_candidates[name] = pipe
         metrics = evaluate(y_te, pipe.predict(X_te))
         comparison.append({"model": name, "cv_f1_macro": round(float(np.mean(cv_scores)), 4) if cv_scores else None,
                            "test": metrics})
@@ -110,7 +114,7 @@ def train(symbol: str, prices: pd.DataFrame, sentiment_daily, horizon: int, thre
     best_name = best["model"]
 
     # Out-of-sample backtest from the train-only model (never seen these rows).
-    selected = candidate_models()[best_name].fit(X_tr, y_tr)
+    selected = fitted_candidates[best_name]
     test_pred = selected.predict(X_te)
     backtest = [{"date": d.strftime("%Y-%m-%d"), "predicted": str(p), "actual": str(a), "correct": bool(p == a)}
                 for d, p, a in zip(X_te.index, test_pred, y_te)]
@@ -133,7 +137,16 @@ def train(symbol: str, prices: pd.DataFrame, sentiment_daily, horizon: int, thre
     path = Path(model_dir)
     path.mkdir(parents=True, exist_ok=True)
     safe = symbol.replace("^", "_").replace("=", "_")
-    joblib.dump({"pipeline": final, "feature_names": FEATURE_NAMES, "meta": meta}, path / f"{safe}.joblib")
+    destination = path / f"{safe}.joblib"
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path, prefix=f".{safe}-", suffix=".tmp", delete=False) as temp:
+            temp_path = Path(temp.name)
+        joblib.dump({"pipeline": final, "feature_names": FEATURE_NAMES, "meta": meta}, temp_path)
+        os.replace(temp_path, destination)
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink()
     log.info("Trained %s for %s: acc=%.3f f1=%.3f (baseline acc=%.3f)", best_name, symbol,
              meta["test_metrics"]["accuracy"], meta["test_metrics"]["f1_macro"], baseline_metrics["accuracy"])
     return meta
@@ -145,6 +158,30 @@ def load(symbol: str, model_dir: str) -> dict | None:
     if not p.exists():
         return None
     try:
-        return joblib.load(p)
+        bundle = joblib.load(p)
+        meta = bundle.get("meta") if isinstance(bundle, dict) else None
+        required_meta = {
+            "trained_at", "horizon_days", "threshold", "demo", "model_name", "test_metrics",
+            "baseline", "comparison", "feature_importance", "backtest", "train_period",
+            "test_period", "n_train", "n_test", "class_balance_train", "sentiment_coverage_pct",
+        }
+        pipeline = bundle.get("pipeline") if isinstance(bundle, dict) else None
+        if (not isinstance(bundle, dict)
+                or bundle.get("feature_names") != FEATURE_NAMES
+                or not isinstance(meta, dict)
+                or not required_meta.issubset(meta)
+                or not hasattr(pipeline, "predict_proba")
+                or not hasattr(pipeline, "named_steps")
+                or "imp" not in pipeline.named_steps
+                or not hasattr(pipeline, "classes_")):
+            raise ValueError("model bundle has an incompatible format")
+        trained_at = datetime.fromisoformat(meta["trained_at"])
+        if trained_at.tzinfo is None:
+            raise ValueError("model timestamp is missing a timezone")
+        float(meta["threshold"])
+        int(meta["horizon_days"])
+        return bundle
     except Exception as exc:
-        raise ModelError(f"Saved model for {symbol} could not be loaded ({type(exc).__name__}). It will be retrained.") from exc
+        raise ModelError(
+            f"Saved model for {symbol} could not be loaded or is incompatible ({type(exc).__name__}). It will be retrained."
+        ) from exc

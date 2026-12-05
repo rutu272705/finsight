@@ -36,7 +36,9 @@ def dashboard(symbol: str):
     sym = normalize_symbol(symbol)
     period = market_data.validate_period(request.args.get("period", "6mo"))
     days = int_arg("days", 14, 1, 30)
-    return ok(svc.build_dashboard(sym, period, days, cfg(), repo(), refresh=bool_arg("refresh")))
+    result = svc.build_dashboard(sym, period, days, cfg(), repo(), refresh=bool_arg("refresh"))
+    warnings = result.pop("warnings", [])
+    return ok(result, warnings=warnings)
 
 
 @bp.get("/analytics/<symbol>")

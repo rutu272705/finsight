@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import contextmanager
 from typing import Any, Callable
 
 
@@ -12,6 +13,25 @@ class TTLCache:
         self.max_items = max_items
         self._data: dict[str, tuple[float, Any]] = {}
         self._lock = threading.Lock()
+        self._key_locks: dict[str, tuple[threading.Lock, int]] = {}
+        self._key_locks_guard = threading.Lock()
+
+    @contextmanager
+    def _key_lock(self, key: str):
+        with self._key_locks_guard:
+            current = self._key_locks.get(key)
+            lock, users = current if current else (threading.Lock(), 0)
+            self._key_locks[key] = (lock, users + 1)
+        try:
+            with lock:
+                yield
+        finally:
+            with self._key_locks_guard:
+                _, users = self._key_locks[key]
+                if users == 1:
+                    self._key_locks.pop(key)
+                else:
+                    self._key_locks[key] = (lock, users - 1)
 
     def get(self, key: str) -> Any | None:
         with self._lock:
@@ -36,9 +56,14 @@ class TTLCache:
             hit = self.get(key)
             if hit is not None:
                 return hit
-        value = factory()
-        self.set(key, value, ttl)
-        return value
+        with self._key_lock(key):
+            if not bypass:
+                hit = self.get(key)
+                if hit is not None:
+                    return hit
+            value = factory()
+            self.set(key, value, ttl)
+            return value
 
     def clear(self) -> None:
         with self._lock:

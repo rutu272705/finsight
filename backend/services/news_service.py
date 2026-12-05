@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import logging
 import re
+import threading
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
@@ -21,6 +22,8 @@ log = logging.getLogger(__name__)
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _SUFFIXES = re.compile(r"\b(limited|ltd\.?|inc\.?|corporation|corp\.?|plc|co\.?|company|holdings|the)\b", re.I)
+_YAHOO_SESSIONS: dict[int, object] = {}
+_YAHOO_SESSIONS_LOCK = threading.Lock()
 
 
 def clean_text(s: str | None) -> str:
@@ -66,6 +69,7 @@ def _from_newsapi(symbol: str, name: str, days: int, cfg: Config) -> list[dict]:
         params={"q": q, "from": since, "language": "en", "sortBy": "publishedAt", "pageSize": 50},
         headers={"X-Api-Key": cfg.NEWSAPI_KEY},
         timeout=cfg.HTTP_TIMEOUT_SECONDS,
+        retries=0,
     )
     body = resp.json()
     if resp.status_code == 429 or body.get("code") == "rateLimited":
@@ -92,6 +96,7 @@ def _from_google_news(symbol: str, name: str, days: int, cfg: Config) -> list[di
     resp = http_get(
         f"https://news.google.com/rss/search?q={q}&hl=en-{gl}&gl={gl}&ceid={ceid}",
         timeout=cfg.HTTP_TIMEOUT_SECONDS,
+        retries=0,
     )
     try:
         root = ET.fromstring(resp.content)
@@ -115,12 +120,42 @@ def _from_google_news(symbol: str, name: str, days: int, cfg: Config) -> list[di
     return out
 
 
+def _yahoo_session(timeout: int):
+    timeout = max(timeout, 1)
+    with _YAHOO_SESSIONS_LOCK:
+        session = _YAHOO_SESSIONS.get(timeout)
+        if session is not None:
+            return session
+
+        from curl_cffi import requests as curl_requests
+
+        class TimeoutSession(curl_requests.Session):
+            def request(self, method, url, **kwargs):
+                request_timeout = kwargs.get("timeout")
+                if isinstance(request_timeout, tuple):
+                    kwargs["timeout"] = tuple(
+                        min(value, timeout) if isinstance(value, (int, float)) else timeout
+                        for value in request_timeout
+                    )
+                elif isinstance(request_timeout, (int, float)):
+                    kwargs["timeout"] = min(request_timeout, timeout)
+                else:
+                    kwargs["timeout"] = timeout
+                return super().request(method, url, **kwargs)
+
+        session = TimeoutSession(impersonate="chrome")
+        _YAHOO_SESSIONS[timeout] = session
+        return session
+
+
 def _from_yahoo(symbol: str, name: str, days: int, cfg: Config) -> list[dict]:
     import yfinance as yf
 
+    session = _yahoo_session(cfg.HTTP_TIMEOUT_SECONDS)
     try:
-        items = yf.Ticker(symbol).news or []
+        items = yf.Ticker(symbol, session=session).news or []
     except Exception as exc:
+        log.warning("Yahoo Finance news failed for %s (%s)", symbol, type(exc).__name__)
         raise UpstreamError(f"Yahoo Finance news unavailable: {type(exc).__name__}") from exc
     out = []
     for it in items:

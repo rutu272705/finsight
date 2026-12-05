@@ -12,7 +12,7 @@ from ..database.repository import Repository
 from ..ml import predict as ml_predict
 from ..nlp import pipeline as nlp
 from ..utils.cache import cache
-from ..utils.errors import AppError, RateLimitError, UpstreamError
+from ..utils.errors import AppError, RateLimitError
 from . import market_data, news_service
 
 log = logging.getLogger(__name__)
@@ -82,42 +82,109 @@ def stored_sentiment_daily(symbol: str, repo: Repository) -> list[dict]:
 
 def build_prediction(symbol: str, cfg: Config, repo: Repository, retrain: bool = False) -> dict:
     prices = market_data.get_history(symbol, cfg.TRAIN_HISTORY_PERIOD, cfg)
+    return _predict_with_prices(symbol, prices, cfg, repo, retrain)
+
+
+def _predict_with_prices(symbol: str, prices: pd.DataFrame, cfg: Config, repo: Repository,
+                         retrain: bool = False) -> dict:
     pred = ml_predict.predict_latest(symbol, prices, stored_sentiment_daily(symbol, repo), cfg, retrain=retrain)
     repo.save_prediction(symbol, pred, is_demo=cfg.DEMO_MODE)
     return pred
 
 
 def build_dashboard(symbol: str, period: str, days: int, cfg: Config, repo: Repository, refresh: bool = False) -> dict:
+    started = time.monotonic()
     market_data.validate_period(period)
     refresh = check_refresh_allowed(symbol, refresh)
-    history = market_data.get_history(symbol, period, cfg, refresh=refresh)  # raises -> whole dashboard errors
+
+    # Prediction needs this range anyway. Derive a shorter chart window from the same
+    # response instead of performing another (often rate-limited) Yahoo request.
+    training_period = market_data.validate_period(cfg.TRAIN_HISTORY_PERIOD)
+    operation_started = time.monotonic()
+    log.info("Dashboard market history started for %s (period=%s)", symbol, training_period)
+    try:
+        training_prices = market_data.get_history(symbol, training_period, cfg, refresh=refresh)
+    except Exception:
+        log.exception(
+            "Dashboard market history failed for %s (period=%s elapsed=%.2fs)",
+            symbol, training_period, time.monotonic() - operation_started,
+        )
+        raise
+    log.info(
+        "Dashboard market history completed for %s (period=%s rows=%d elapsed=%.2fs)",
+        symbol, training_period, len(training_prices), time.monotonic() - operation_started,
+    )
+    if market_data.PERIOD_ORDER[period] <= market_data.PERIOD_ORDER[training_period]:
+        history = market_data.slice_history(training_prices, period)
+    else:
+        operation_started = time.monotonic()
+        log.info("Dashboard display history started for %s (period=%s)", symbol, period)
+        history = market_data.get_history(symbol, period, cfg, refresh=refresh)
+        log.info(
+            "Dashboard display history completed for %s (period=%s rows=%d elapsed=%.2fs)",
+            symbol, period, len(history), time.monotonic() - operation_started,
+        )
+    operation_started = time.monotonic()
+    log.info("Dashboard profile started for %s", symbol)
     profile = market_data.get_profile(symbol, cfg)
+    log.info("Dashboard profile completed for %s (elapsed=%.2fs)", symbol, time.monotonic() - operation_started)
     quote = market_data.get_quote(history)
-    repo.add_search(symbol, profile["name"])
+    warnings: list[str] = []
+    try:
+        repo.add_search(symbol, profile["name"])
+    except Exception:
+        log.exception("Could not save dashboard search for %s", symbol)
+        warnings.append("Search history could not be saved.")
 
     sections: dict[str, dict] = {}
+    operation_started = time.monotonic()
+    log.info("Dashboard news analysis started for %s", symbol)
     try:
         sections["news"] = run_news_analysis(symbol, profile, days, cfg, repo, refresh=refresh)
+        log.info("Dashboard news analysis completed for %s (elapsed=%.2fs)", symbol, time.monotonic() - operation_started)
     except AppError as exc:
-        log.warning("News unavailable for %s: %s", symbol, exc.message)
+        log.warning(
+            "News unavailable for %s after %.2fs: %s",
+            symbol, time.monotonic() - operation_started, exc.message,
+        )
         sections["news"] = unavailable(exc)
+    except Exception:  # defensive: sklearn/pandas errors must not blank the dashboard
+        log.exception("News analysis crashed for %s after %.2fs", symbol, time.monotonic() - operation_started)
+        sections["news"] = {"unavailable": True, "reason": "News analysis is temporarily unavailable."}
+    operation_started = time.monotonic()
+    log.info("Dashboard prediction started for %s", symbol)
     try:
-        sections["prediction"] = build_prediction(symbol, cfg, repo)
+        sections["prediction"] = _predict_with_prices(symbol, training_prices, cfg, repo)
+        log.info("Dashboard prediction completed for %s (elapsed=%.2fs)", symbol, time.monotonic() - operation_started)
     except AppError as exc:
-        log.warning("Prediction unavailable for %s: %s", symbol, exc.message)
+        log.warning(
+            "Prediction unavailable for %s after %.2fs: %s",
+            symbol, time.monotonic() - operation_started, exc.message,
+        )
         sections["prediction"] = unavailable(exc)
-    except Exception as exc:  # defensive: sklearn/pandas errors must not blank the dashboard
-        log.exception("Prediction crashed for %s", symbol)
-        sections["prediction"] = {"unavailable": True, "reason": f"The prediction model failed ({type(exc).__name__})."}
+    except Exception:
+        log.exception("Prediction crashed for %s after %.2fs", symbol, time.monotonic() - operation_started)
+        sections["prediction"] = {"unavailable": True, "reason": "The prediction model is temporarily unavailable."}
 
     news = sections["news"]
+    try:
+        in_watchlist = repo.in_watchlist(symbol)
+    except Exception:
+        log.exception("Could not read watchlist status for %s", symbol)
+        in_watchlist = None
+        warnings.append("Watchlist status could not be loaded.")
+    if news.get("unavailable"):
+        warnings.append("News analysis is unavailable.")
+    if sections["prediction"].get("unavailable"):
+        warnings.append("Prediction is unavailable.")
+    log.info("Dashboard completed for %s in %.2fs", symbol, time.monotonic() - started)
     return {
         "symbol": symbol, "profile": profile, "quote": quote,
-        "in_watchlist": repo.in_watchlist(symbol),
+        "in_watchlist": in_watchlist,
         "history": market_data.history_to_records(history), "period": period,
         "news": news, "prediction": sections["prediction"],
         "sentiment_daily": nlp.daily_sentiment(news["articles"], symbol) if not news.get("unavailable") else [],
-        "demo": cfg.DEMO_MODE, "last_updated": now_iso(),
+        "demo": cfg.DEMO_MODE, "last_updated": now_iso(), "warnings": warnings,
     }
 
 

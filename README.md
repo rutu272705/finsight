@@ -96,9 +96,56 @@ All settings are environment variables (see `.env.example`). Secrets stay on the
 | `TREND_THRESHOLD` | `0.01` | ±1% return separates Upward/Downward from Stable |
 | `TRAIN_HISTORY_PERIOD` | `5y` | Price history used for training |
 | `MODEL_MAX_AGE_DAYS` | `7` | Retrain when a saved model is older |
+| `MODEL_DIR` | `backend/models` | Directory used to load and persist model bundles |
 | `CACHE_TTL_SECONDS` | `300` | In-memory cache lifetime for prices and news |
+| `HTTP_TIMEOUT_SECONDS` | `10` | Timeout for bounded external HTTP requests |
 | `DATABASE_PATH` | `backend/finsight.db` | SQLite file |
+| `CORS_ORIGINS` | production Vercel URL and local Vite URLs | Additional allowed browser origins |
 | `DEMO_MODE` | `false` | Synthetic offline data (see below) |
+
+### Render deployment
+
+Render's default filesystem is ephemeral. To keep trained models across deploys/restarts, create a **Persistent Disk**
+for the backend service, mount it at `/var/data`, and set `MODEL_DIR=/var/data/models`. The application creates the
+directory automatically and writes each model atomically. A loaded model is reused until its age or configuration
+(horizon, threshold, or demo mode) makes it stale. On the first deployment with an empty disk, the first forecast for
+each symbol must still train and save its model.
+
+The SQLite database is also ephemeral unless pointed at the same disk. For persisted searches, articles, predictions,
+and watchlist entries, set `DATABASE_PATH=/var/data/finsight.db`.
+
+Recommended Render settings for a small instance:
+
+* **Build command:** `pip install -r requirements.txt`
+* **Start command:** `gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120 --access-logfile - --error-logfile - "backend.app:create_app()"`
+* **Persistent Disk:** mount path `/var/data`; set the disk size to at least 1 GB (increase it if retaining more
+  application data or database history).
+* **Instance count:** one instance when using a Render Persistent Disk. Do not increase worker/instance counts without
+  checking the service's memory graph; training is serialized within one Gunicorn worker process.
+
+Set these Render environment variables (add `NEWSAPI_KEY` only when available):
+
+```text
+FLASK_ENV=production
+DEMO_MODE=false
+MODEL_DIR=/var/data/models
+DATABASE_PATH=/var/data/finsight.db
+CORS_ORIGINS=https://finsight-one-jade.vercel.app,http://localhost:5173,http://127.0.0.1:5173
+HTTP_TIMEOUT_SECONDS=8
+FORECAST_HORIZON=5
+TREND_THRESHOLD=0.01
+TRAIN_HISTORY_PERIOD=5y
+MODEL_MAX_AGE_DAYS=7
+```
+
+Keep the Vercel frontend URL in `CORS_ORIGINS` exactly as deployed. The two localhost origins preserve local development;
+the backend also retains these origins as built-in defaults. An `HTTP 200` health check only confirms that Flask can
+serve a lightweight route, not that Yahoo Finance or model training can complete.
+
+For diagnosis, compare application timing logs with Render logs/metrics. Gunicorn's `WORKER TIMEOUT` message indicates
+the request exceeded its configured deadline; an abrupt `SIGKILL`/exit 137 with a memory spike points to memory
+pressure or an external process kill. Python cannot reliably distinguish an OS OOM kill from another external SIGKILL
+after the process has terminated.
 
 ## Getting a news API key
 1. Register at <https://newsapi.org/register> (free developer plan).

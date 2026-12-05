@@ -40,10 +40,19 @@ class Config:
         db_path = os.getenv("DATABASE_PATH", "backend/finsight.db")
         p = Path(db_path)
         self.DATABASE_PATH = str(p if p.is_absolute() else PROJECT_ROOT / p)
-        self.MODEL_DIR = str(BASE_DIR / "models")
+        model_dir = Path(os.getenv("MODEL_DIR", str(BASE_DIR / "models"))).expanduser()
+        if not model_dir.is_absolute():
+            model_dir = PROJECT_ROOT / model_dir
+        model_dir.mkdir(parents=True, exist_ok=True)
+        self.MODEL_DIR = str(model_dir)
         self.PORT = _int("PORT", 5000)
         self.DEBUG = os.getenv("FLASK_ENV", "development") == "development"
-        self.CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
+        self.CORS_ORIGINS = [
+            o.strip() for o in os.getenv(
+                "CORS_ORIGINS",
+                "https://finsight-one-jade.vercel.app,http://localhost:5173,http://127.0.0.1:5173",
+            ).split(",") if o.strip()
+        ]
 
         self.NEWSAPI_KEY = os.getenv("NEWSAPI_KEY", "").strip()
         self.NEWS_PROVIDERS = [p.strip().lower() for p in os.getenv("NEWS_PROVIDERS", "newsapi,googlenews,yahoo").split(",") if p.strip()]

@@ -29,15 +29,17 @@ def create_app(config: Config | None = None) -> Flask:
     app.extensions["finsight_repo"] = Repository(cfg.DATABASE_PATH)
 
     # CORS configuration for production and local development
+    allowed_origins = list(dict.fromkeys([
+        "https://finsight-one-jade.vercel.app",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        *cfg.CORS_ORIGINS,
+    ]))
     CORS(
         app,
         resources={
             r"/api/*": {
-                "origins": [
-                    "https://finsight-one-jade.vercel.app",
-                    "http://localhost:5173",
-                    "http://127.0.0.1:5173"
-                ]
+                "origins": allowed_origins
             }
         }
     )
@@ -60,6 +62,8 @@ def create_app(config: Config | None = None) -> Flask:
     # Application error handler
     @app.errorhandler(AppError)
     def handle_app_error(exc: AppError):
+        if exc.status_code >= 500:
+            log.warning("Application error %s: %s", exc.code, exc.message)
         return jsonify({
             "error": {
                 "code": exc.code,
